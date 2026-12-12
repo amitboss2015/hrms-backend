@@ -118,6 +118,10 @@ public class SecurityConfig {
                 
                 // Employees - all authenticated users
                 .requestMatchers("/api/employees/**").authenticated()
+
+                // Salary revisions - ADMIN / HR
+                .requestMatchers("/api/salary-revisions/**")
+                    .hasAnyRole("SUPER_ADMIN", "ADMIN", "HR_MANAGER", "ACCOUNTANT")
                 
                 // Shifts - all authenticated users  
                 .requestMatchers("/api/shifts/**").authenticated()

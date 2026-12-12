@@ -1,0 +1,89 @@
+package com.example.hrms.salary.controller;
+
+import com.example.hrms.salary.dto.SalaryRevisionDTO;
+import com.example.hrms.salary.dto.SalaryRevisionRequest;
+import com.example.hrms.salary.service.SalaryRevisionService;
+import com.example.hrms.service.excel.EmployeeSalaryExcelService;
+import com.example.hrms.tenant.TenantContext;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Salary revision APIs — single, bulk, Excel, and history / growth.
+ */
+@RestController
+@RequestMapping("/api/salary-revisions")
+@RequiredArgsConstructor
+@Slf4j
+public class SalaryRevisionController {
+
+    private final SalaryRevisionService revisionService;
+    private final EmployeeSalaryExcelService salaryExcelService;
+
+    /** One-by-one salary revision. */
+    @PostMapping("/single")
+    public ResponseEntity<Map<String, Object>> reviseSingle(@RequestBody SalaryRevisionRequest request) {
+        log.info("Single salary revision emp={} tenant={}", request.getEmpCode(), TenantContext.getTenantId());
+        return ResponseEntity.ok(revisionService.reviseSingle(request));
+    }
+
+    /** Bulk revision by % or fixed add amount (selected employees or all active). */
+    @PostMapping("/bulk")
+    public ResponseEntity<Map<String, Object>> reviseBulk(@RequestBody SalaryRevisionRequest request) {
+        log.info("Bulk salary revision tenant={} applyToAll={} codes={}",
+                TenantContext.getTenantId(), request.isApplyToAll(),
+                request.getEmpCodes() != null ? request.getEmpCodes().size() : 0);
+        return ResponseEntity.ok(revisionService.reviseBulk(request));
+    }
+
+    /** Download Excel template with current salaries. */
+    @GetMapping("/template")
+    public ResponseEntity<byte[]> downloadTemplate() throws IOException {
+        String tenantId = TenantContext.getTenantId();
+        byte[] content = salaryExcelService.generateSalaryTemplate(tenantId);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=salary_revision_template.xlsx")
+                .contentType(MediaType.parseMediaType(
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                .body(content);
+    }
+
+    /** Import Excel — updates salaries and writes revision history. */
+    @PostMapping("/import")
+    public ResponseEntity<Map<String, Object>> importExcel(
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(required = false) String remarks) throws IOException {
+        log.info("Salary revision Excel import tenant={} file={}",
+                TenantContext.getTenantId(), file.getOriginalFilename());
+        return ResponseEntity.ok(salaryExcelService.importSalaryUpdates(file, remarks));
+    }
+
+    /** Revision history for one employee. */
+    @GetMapping("/employee/{empCode}")
+    public ResponseEntity<List<SalaryRevisionDTO>> history(@PathVariable String empCode) {
+        return ResponseEntity.ok(revisionService.historyForEmployee(empCode));
+    }
+
+    /** Growth summary + full history for one employee. */
+    @GetMapping("/employee/{empCode}/growth")
+    public ResponseEntity<Map<String, Object>> growth(@PathVariable String empCode) {
+        return ResponseEntity.ok(revisionService.growthSummary(empCode));
+    }
+
+    /** Recent revisions across tenant (optional empCode filter). */
+    @GetMapping
+    public ResponseEntity<List<SalaryRevisionDTO>> recent(
+            @RequestParam(required = false) String empCode,
+            @RequestParam(defaultValue = "100") int limit) {
+        return ResponseEntity.ok(revisionService.recentRevisions(empCode, limit));
+    }
+}
