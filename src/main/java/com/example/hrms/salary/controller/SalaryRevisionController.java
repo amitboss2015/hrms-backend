@@ -19,6 +19,7 @@ import java.util.Map;
 
 /**
  * Salary revision APIs — single, bulk, Excel, and history / growth.
+ * Path/request param names are explicit so runtime works even without javac -parameters.
  */
 @RestController
 @RequestMapping("/api/salary-revisions")
@@ -61,7 +62,7 @@ public class SalaryRevisionController {
     @PostMapping("/import")
     public ResponseEntity<Map<String, Object>> importExcel(
             @RequestParam("file") MultipartFile file,
-            @RequestParam(required = false) String remarks) throws IOException {
+            @RequestParam(value = "remarks", required = false) String remarks) throws IOException {
         log.info("Salary revision Excel import tenant={} file={}",
                 TenantContext.getTenantId(), file.getOriginalFilename());
         return ResponseEntity.ok(salaryExcelService.importSalaryUpdates(file, remarks));
@@ -69,21 +70,21 @@ public class SalaryRevisionController {
 
     /** Revision history for one employee. */
     @GetMapping("/employee/{empCode}")
-    public ResponseEntity<List<SalaryRevisionDTO>> history(@PathVariable String empCode) {
+    public ResponseEntity<List<SalaryRevisionDTO>> history(@PathVariable("empCode") String empCode) {
         return ResponseEntity.ok(revisionService.historyForEmployee(empCode));
     }
 
     /** Growth summary + full history for one employee. */
     @GetMapping("/employee/{empCode}/growth")
-    public ResponseEntity<Map<String, Object>> growth(@PathVariable String empCode) {
+    public ResponseEntity<Map<String, Object>> growth(@PathVariable("empCode") String empCode) {
         return ResponseEntity.ok(revisionService.growthSummary(empCode));
     }
 
     /** Recent revisions across tenant (optional empCode filter). */
     @GetMapping
     public ResponseEntity<List<SalaryRevisionDTO>> recent(
-            @RequestParam(required = false) String empCode,
-            @RequestParam(defaultValue = "100") int limit) {
+            @RequestParam(value = "empCode", required = false) String empCode,
+            @RequestParam(value = "limit", defaultValue = "100") int limit) {
         return ResponseEntity.ok(revisionService.recentRevisions(empCode, limit));
     }
 }
