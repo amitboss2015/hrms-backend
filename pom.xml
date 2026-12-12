@@ -94,6 +94,14 @@
       <scope>runtime</scope>
     </dependency>
 
+
+    <!-- Firebase Admin (verify phone OTP ID tokens — same project as Prop Intel) -->
+    <dependency>
+      <groupId>com.google.firebase</groupId>
+      <artifactId>firebase-admin</artifactId>
+      <version>9.4.3</version>
+    </dependency>
+
     <!-- Rate Limiting -->
     <dependency>
       <groupId>com.bucket4j</groupId>

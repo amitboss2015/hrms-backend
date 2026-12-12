@@ -42,7 +42,9 @@ public final class TrialOtpDtos {
         private String phone;
         @NotBlank
         private String email;
-        @NotBlank
+        /** Firebase phone Auth ID token (preferred — same flow as Prop Intel). */
+        private String firebaseIdToken;
+        /** Legacy MSG91 phone verification token (optional if firebaseIdToken set). */
         private String phoneToken;
         @NotBlank
         private String emailToken;
@@ -51,6 +53,8 @@ public final class TrialOtpDtos {
         public void setPhone(String phone) { this.phone = phone; }
         public String getEmail() { return email; }
         public void setEmail(String email) { this.email = email; }
+        public String getFirebaseIdToken() { return firebaseIdToken; }
+        public void setFirebaseIdToken(String firebaseIdToken) { this.firebaseIdToken = firebaseIdToken; }
         public String getPhoneToken() { return phoneToken; }
         public void setPhoneToken(String phoneToken) { this.phoneToken = phoneToken; }
         public String getEmailToken() { return emailToken; }

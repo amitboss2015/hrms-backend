@@ -14,6 +14,7 @@ import com.example.hrms.registration.domain.CompanyRegistration;
 import com.example.hrms.registration.domain.RegistrationOtp.Channel;
 import com.example.hrms.registration.dto.CompanyRegistrationRequest;
 import com.example.hrms.registration.dto.RegistrationResponse;
+import com.example.hrms.firebase.FirebaseTokenService;
 import com.example.hrms.registration.dto.TrialOtpDtos.TrialRegisterRequest;
 import com.example.hrms.registration.repo.CompanyRegistrationRepository;
 import com.example.hrms.repo.ShiftRepository;
@@ -57,6 +58,7 @@ public class CompanyRegistrationService {
     private final ShiftRepository shiftRepo;
     private final BiometricDeviceSetupService biometricDeviceSetupService;
     private final TrialOtpService trialOtpService;
+    private final FirebaseTokenService firebaseTokenService;
     private final SecureRandom secureRandom = new SecureRandom();
 
     /**
@@ -314,7 +316,18 @@ public class CompanyRegistrationService {
         String phone = TrialOtpService.normalizePhone(request.getPhone());
         String email = TrialOtpService.normalizeEmail(request.getEmail());
 
-        trialOtpService.assertVerifiedToken(Channel.PHONE, phone, request.getPhoneToken());
+        // Prefer Firebase phone ID token (Prop Intel style); fall back to MSG91 phoneToken
+        if (request.getFirebaseIdToken() != null && !request.getFirebaseIdToken().isBlank()) {
+            var verified = firebaseTokenService.verifyPhoneIdToken(request.getFirebaseIdToken());
+            String tokenPhone = TrialOtpService.normalizePhone(verified.phoneE164());
+            if (!tokenPhone.equals(phone)) {
+                throw new IllegalArgumentException("Mobile number does not match Firebase verification");
+            }
+        } else if (request.getPhoneToken() != null && !request.getPhoneToken().isBlank()) {
+            trialOtpService.assertVerifiedToken(Channel.PHONE, phone, request.getPhoneToken());
+        } else {
+            throw new IllegalArgumentException("Please verify your mobile number first");
+        }
         trialOtpService.assertVerifiedToken(Channel.EMAIL, email, request.getEmailToken());
 
         if (userRepo.existsByEmail(email)) {
