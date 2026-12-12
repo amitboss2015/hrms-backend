@@ -72,6 +72,93 @@ public class EmailService {
     }
 
     /**
+     * Send OTP for trial signup verification (sync so caller can fail the request).
+     */
+    public void sendOtpEmail(String toEmail, String otp) {
+        try {
+            MimeMessage message = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
+            helper.setFrom(fromEmail, fromName);
+            helper.setTo(toEmail);
+            helper.setSubject(appName + " verification code: " + otp);
+            helper.setText("""
+                <div style="font-family:Segoe UI,Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px">
+                  <h2 style="color:#312e81">Your verification code</h2>
+                  <p style="font-size:16px;color:#334155">Use this code to continue your ChandraHR free trial signup:</p>
+                  <p style="font-size:32px;letter-spacing:6px;font-weight:700;color:#4f46e5;margin:24px 0">%s</p>
+                  <p style="color:#64748b;font-size:14px">This code expires in 10 minutes. If you did not request it, ignore this email.</p>
+                </div>
+                """.formatted(otp), true);
+            mailSender.send(message);
+            log.info("✅ OTP email sent to: {}", toEmail);
+        } catch (Exception e) {
+            log.error("❌ Failed to send OTP email to {}: {}", toEmail, e.getMessage());
+            throw new RuntimeException("Failed to send OTP email", e);
+        }
+    }
+
+    /**
+     * Welcome email with login credentials (minimal trial flow)
+     */
+    @Async
+    public void sendWelcomeWithCredentials(
+            String toEmail,
+            String adminName,
+            String companyName,
+            String subdomain,
+            String tenantId,
+            String username,
+            String temporaryPassword) {
+        try {
+            MimeMessage message = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
+            helper.setFrom(fromEmail, fromName);
+            helper.setTo(toEmail);
+            helper.setSubject("🎉 " + appName + " is ready — your login details");
+
+            String loginLink = baseUrl + "/login";
+            String html = """
+                <div style="font-family:Segoe UI,Arial,sans-serif;max-width:600px;margin:0 auto;padding:20px;background:#f8fafc">
+                  <div style="background:linear-gradient(135deg,#4f46e5,#7c3aed);color:#fff;padding:28px;border-radius:16px 16px 0 0;text-align:center">
+                    <h1 style="margin:0;font-size:24px">Your company is live</h1>
+                    <p style="margin:8px 0 0;opacity:.9">Attendance → Payroll on ChandraHR</p>
+                  </div>
+                  <div style="background:#fff;padding:28px;border-radius:0 0 16px 16px">
+                    <p>Hi %s,</p>
+                    <p>Your free trial company <strong>%s</strong> is activated. Use these details to sign in:</p>
+                    <div style="background:#eef2ff;border:1px solid #c7d2fe;border-radius:12px;padding:16px;margin:16px 0;font-size:14px;line-height:1.7">
+                      <div><strong>Login URL:</strong> <a href="%s">%s</a></div>
+                      <div><strong>Company:</strong> %s</div>
+                      <div><strong>Company / Tenant ID:</strong> %s</div>
+                      <div><strong>Username (email):</strong> %s</div>
+                      <div><strong>Temporary password:</strong> <code style="background:#fff;padding:2px 6px;border-radius:4px">%s</code></div>
+                    </div>
+                    <p style="font-size:14px;color:#64748b">Change your password after first login. Trial includes up to <strong>200 employees</strong> for 30 days.</p>
+                    <h3 style="margin:24px 0 8px">Quick start</h3>
+                    <ol style="color:#334155;font-size:14px;line-height:1.8;padding-left:18px;margin:0">
+                      <li>Login and open <strong>Employees</strong> → add or import staff</li>
+                      <li>Set up <strong>Shifts</strong> (defaults are already created)</li>
+                      <li>Import <strong>Attendance</strong> punches</li>
+                      <li>Run <strong>Payroll</strong> when the month is ready</li>
+                    </ol>
+                    <div style="text-align:center;margin:28px 0 8px">
+                      <a href="%s" style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:14px 28px;border-radius:10px;font-weight:600">Login to ChandraHR →</a>
+                    </div>
+                  </div>
+                </div>
+                """.formatted(
+                    adminName, companyName, loginLink, loginLink,
+                    companyName, tenantId, username, temporaryPassword, loginLink);
+
+            helper.setText(html, true);
+            mailSender.send(message);
+            log.info("✅ Welcome credentials email sent to: {}", toEmail);
+        } catch (Exception e) {
+            log.error("❌ Failed to send credentials email to {}: {}", toEmail, e.getMessage());
+        }
+    }
+
+    /**
      * Send welcome email after successful activation
      */
     @Async
