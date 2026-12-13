@@ -318,6 +318,9 @@ public class AttendanceEngineImpl implements AttendanceEngine {
                     shiftCode = primaryShift.getCode();
                     LocalTime shiftStart = primaryShift.getStartTime();
                     LocalTime shiftEnd = primaryShift.getEndTime();
+                    // Independent configs: Grace In → punch-IN late only; Grace Out → punch-OUT early only
+                    int graceIn = primaryShift.getGraceInMins() != null ? primaryShift.getGraceInMins() : 0;
+                    int graceOut = primaryShift.getGraceOutMins() != null ? primaryShift.getGraceOutMins() : 0;
                     RoundingRule rounding = primaryShift.getRounding() != null ? primaryShift.getRounding() : RoundingRule.NONE;
                     int roundingMins = getRoundingMinutes(rounding);
                     
@@ -339,14 +342,15 @@ public class AttendanceEngineImpl implements AttendanceEngine {
                         roundedIn = firstInLocal;
                     }
                     
-                    // Calculate late minutes based on rounded time vs shift start
-                    LocalTime roundedInTime = roundedIn.toLocalTime();
-                    if (roundedInTime.isAfter(shiftStart)) {
+                    // Late IN: only Grace In (never Grace Out)
+                    LocalDateTime inDeadline = LocalDateTime.of(date, shiftStart.plusMinutes(graceIn));
+                    if (roundedIn.isAfter(inDeadline)) {
                         isLateIn = true;
-                        lateByMins = (int) Duration.between(
-                            LocalDateTime.of(date, shiftStart), 
-                            roundedIn
-                        ).toMinutes();
+                        lateByMins = (int) Duration.between(inDeadline, roundedIn).toMinutes();
+                    } else {
+                        isLateIn = false;
+                        lateByMins = 0;
+                        roundedIn = LocalDateTime.of(date, shiftStart);
                     }
                     
                     // Check if early out - apply rounding
@@ -371,9 +375,17 @@ public class AttendanceEngineImpl implements AttendanceEngine {
                             roundedOut = lastOutLocal;
                         }
                         
-                        if (roundedOut.isBefore(expectedEnd)) {
+                        // Early OUT: only Grace Out (never Grace In)
+                        LocalDateTime outDeadline = expectedEnd.minusMinutes(graceOut);
+                        if (roundedOut.isBefore(outDeadline)) {
                             isEarlyOut = true;
-                            earlyByMins = (int) Duration.between(roundedOut, expectedEnd).toMinutes();
+                            earlyByMins = (int) Duration.between(roundedOut, outDeadline).toMinutes();
+                        } else {
+                            isEarlyOut = false;
+                            earlyByMins = 0;
+                            if (!roundedOut.isBefore(expectedEnd)) {
+                                roundedOut = expectedEnd;
+                            }
                         }
                     }
                     
