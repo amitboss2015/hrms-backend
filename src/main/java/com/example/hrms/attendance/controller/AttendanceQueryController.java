@@ -494,6 +494,37 @@ public class AttendanceQueryController {
         return ResponseEntity.ok(stats);
     }
 
+    /**
+     * Months that have attendance import batches (Mar-12 dashboard period picker).
+     */
+    @GetMapping("/dashboard-stats/available-months")
+    public ResponseEntity<Map<String, Object>> getAvailableMonths() {
+        String tenantId = TenantContext.getTenantId();
+        Long orgId = getOrgIdFromTenant(tenantId);
+        List<ImportBatch> batches = importBatchRepository.findByOrgIdOrderByUploadedAtDesc(orgId);
+
+        LinkedHashMap<String, Map<String, Object>> unique = new LinkedHashMap<>();
+        for (ImportBatch b : batches) {
+            if (b.getYear() == null || b.getMonth() == null) continue;
+            String key = b.getYear() + "-" + b.getMonth();
+            unique.putIfAbsent(key, Map.of(
+                    "year", b.getYear(),
+                    "month", b.getMonth(),
+                    "monthName", java.time.Month.of(b.getMonth()).name()
+            ));
+        }
+        List<Map<String, Object>> months = new ArrayList<>(unique.values());
+        months.sort((a, b) -> {
+            int y = Integer.compare((Integer) b.get("year"), (Integer) a.get("year"));
+            return y != 0 ? y : Integer.compare((Integer) b.get("month"), (Integer) a.get("month"));
+        });
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("availableMonths", months);
+        result.put("count", months.size());
+        return ResponseEntity.ok(result);
+    }
+
     private Long getOrgIdFromTenant(String tenantId) {
         if (tenantId == null || tenantId.isEmpty()) {
             return 1L;
