@@ -113,6 +113,9 @@ public class SecurityConfig {
                 // Configuration - all authenticated users (role check at method level if needed)
                 .requestMatchers("/api/config/**").authenticated()
                 
+                // Workflow checklist (dashboard)
+                .requestMatchers("/api/workflow/**").authenticated()
+                
                 // Attendance - all authenticated users
                 .requestMatchers("/api/attendance/**").authenticated()
                 

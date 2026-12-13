@@ -376,8 +376,10 @@ public class CompanyRegistrationService {
         registration.generateActivationToken();
         registrationRepo.save(registration);
 
+        boolean activationEmailed = false;
         try {
             emailService.sendActivationEmail(email, adminName, companyName, registration.getActivationToken());
+            activationEmailed = true;
         } catch (Exception e) {
             log.error("Failed to send activation email", e);
         }
@@ -385,11 +387,11 @@ public class CompanyRegistrationService {
         log.info("✅ Trial minimal registration: company={} email={} phone=****{}",
                 companyName, email, phone.substring(6));
 
-        return RegistrationResponse.success(
-                "Almost done! Check your email for the activation link. After activation we will send your login password and company details.",
-                email,
-                subdomain
-        );
+        String msg = activationEmailed
+                ? "Almost done! Check your email for the activation link. After activation we will send your login password and company details."
+                : ("Email delivery unavailable. Open this activation link now: /activate/"
+                    + registration.getActivationToken());
+        return RegistrationResponse.success(msg, email, subdomain);
     }
 
     private String generateUniqueCompanyName() {

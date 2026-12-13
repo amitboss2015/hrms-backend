@@ -43,7 +43,9 @@ public class PublicRegistrationController {
         try {
             Channel channel = Channel.valueOf(request.getChannel().trim().toUpperCase());
             String dest = channel == Channel.PHONE ? request.getPhone() : request.getEmail();
-            return ResponseEntity.ok(trialOtpService.sendOtp(channel, dest));
+            // For PHONE, optional email mirrors OTP when MSG91/Firebase SMS is unavailable
+            String mirrorEmail = channel == Channel.PHONE ? request.getEmail() : null;
+            return ResponseEntity.ok(trialOtpService.sendOtp(channel, dest, mirrorEmail));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("success", false, "message", e.getMessage()));
         } catch (Exception e) {

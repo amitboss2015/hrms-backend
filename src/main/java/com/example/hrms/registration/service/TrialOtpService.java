@@ -34,8 +34,20 @@ public class TrialOtpService {
     @Value("${app.trial.dev-expose-otp:false}")
     private boolean devExposeOtp;
 
+    @Value("${app.trial.expose-otp-on-mail-failure:false}")
+    private boolean exposeOtpOnMailFailure;
+
     @Transactional
     public Map<String, Object> sendOtp(Channel channel, String destination) {
+        return sendOtp(channel, destination, null);
+    }
+
+    /**
+     * @param mirrorEmail optional inbox for PHONE OTP when SMS gateway is unavailable
+     *                    (Firebase captcha fallback path).
+     */
+    @Transactional
+    public Map<String, Object> sendOtp(Channel channel, String destination, String mirrorEmail) {
         String dest = normalize(channel, destination);
         String otp = String.format("%06d", random.nextInt(1_000_000));
 
@@ -49,15 +61,36 @@ public class TrialOtpService {
         row.setCreatedAt(Instant.now());
         otpRepo.save(row);
 
+        boolean smsSent = false;
+        boolean emailed = false;
+        String mailFailure = null;
         if (channel == Channel.EMAIL) {
-            emailService.sendOtpEmail(dest, otp);
+            try {
+                emailService.sendOtpEmail(dest, otp);
+                emailed = true;
+            } catch (Exception ex) {
+                mailFailure = ex.getMessage();
+                log.error("EMAIL OTP delivery failed for {}: {}", dest, mailFailure);
+            }
         } else {
-            boolean smsSent = msg91SmsClient.sendOtp(dest, otp);
-            // Always mirror phone OTP to ops log; email mirror happens after email known on register UI
+            smsSent = msg91SmsClient.sendOtp(dest, otp);
             if (!smsSent) {
                 log.warn("SMS OTP not sent (MSG91 unavailable). Phone ****{}",
                         dest.substring(Math.max(0, dest.length() - 4)));
+                if (mirrorEmail != null && !mirrorEmail.isBlank()) {
+                    String email = normalizeEmail(mirrorEmail);
+                    try {
+                        emailService.sendOtpEmail(email, otp);
+                        emailed = true;
+                    } catch (Exception ex) {
+                        mailFailure = ex.getMessage();
+                        log.error("PHONE OTP email-mirror failed for {}: {}", email, mailFailure);
+                    }
+                }
             }
+        }
+        if (mailFailure != null && !emailed && !smsSent && !devExposeOtp && !exposeOtpOnMailFailure) {
+            throw new IllegalStateException("Failed to send OTP email");
         }
 
         Map<String, Object> result = new HashMap<>();
@@ -65,22 +98,28 @@ public class TrialOtpService {
         result.put("channel", channel.name());
         result.put("destination", mask(channel, dest));
         result.put("expiresInMinutes", otpTtlMinutes);
-        result.put("message", channel == Channel.EMAIL
-                ? "OTP sent to your email"
-                : (msg91SmsClient.isConfigured()
-                    ? "OTP sent to your mobile"
-                    : "OTP generated. Configure MSG91 for SMS, or use email OTP step."));
-        if (devExposeOtp) {
-            result.put("devOtp", otp);
-        }
-        // If SMS not configured, also email OTP to nowhere — return hint for UI to show "check SMS or ask admin"
-        if (channel == Channel.PHONE && !msg91SmsClient.isConfigured()) {
-            result.put("smsConfigured", false);
-            // Store plaintext briefly only when SMS missing so email step can still proceed after phone "verify"
-            // Dev expose covers local testing.
+        if (channel == Channel.EMAIL) {
+            result.put("message", "OTP sent to your email");
+        } else if (smsSent) {
+            result.put("message", "OTP sent to your mobile");
+        } else if (emailed) {
+            result.put("message", "SMS unavailable — we emailed the mobile verification code to " + mask(Channel.EMAIL, normalizeEmail(mirrorEmail)));
+            result.put("deliveredVia", "EMAIL");
         } else {
-            result.put("smsConfigured", msg91SmsClient.isConfigured());
+            result.put("message", "OTP generated. Configure MSG91 for SMS, or provide email for delivery.");
         }
+        boolean exposeOtp = devExposeOtp || (exposeOtpOnMailFailure && !emailed && !smsSent);
+        if (exposeOtp) {
+            result.put("devOtp", otp);
+            if (!emailed && !smsSent) {
+                result.put("message", (result.get("message") != null ? result.get("message") + " " : "")
+                        + "Email/SMS delivery unavailable — use on-screen code.");
+                result.put("deliveryFailed", true);
+            }
+        }
+        result.put("smsConfigured", msg91SmsClient.isConfigured());
+        result.put("smsSent", smsSent);
+        result.put("emailed", emailed);
         return result;
     }
 

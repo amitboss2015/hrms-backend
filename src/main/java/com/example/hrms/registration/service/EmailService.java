@@ -34,9 +34,10 @@ public class EmailService {
     @Value("${app.base-url.frontend:http://localhost:5173}")
     private String baseUrl;
 
-    @Value("${spring.mail.username:noreply@chandrahr.in}")
+    /** SES/SMTP login user is often an IAM key — never use it as MAIL FROM. */
+    @Value("${app.mail.from-email:noreply@chandrahr.in}")
     private String fromEmail;
-    
+
     @Value("${app.mail.from-name:ChandraHR}")
     private String fromName;
 
