@@ -60,7 +60,8 @@ public class WorkflowStatusController {
         Map<String, Object> response = new HashMap<>();
         response.put("month", selectedMonth);
         response.put("year", selectedYear);
-        response.put("monthName", YearMonth.of(selectedYear, selectedMonth).getMonth().name());
+        String rawMonth = YearMonth.of(selectedYear, selectedMonth).getMonth().name();
+        response.put("monthName", rawMonth.charAt(0) + rawMonth.substring(1).toLowerCase());
 
         // Step 1 — biometric devices
         long deviceCount = biometricDeviceRepo.countByTenantId(tenantId);
@@ -214,6 +215,7 @@ public class WorkflowStatusController {
                 rec.put("step", m.get("step"));
                 rec.put("url", m.get("url"));
                 rec.put("description", m.get("description"));
+                rec.put("priority", m.get("priority"));
                 rec.put("message", messages[i]);
                 return rec;
             }
@@ -229,6 +231,7 @@ public class WorkflowStatusController {
         Map<String, Object> step = new LinkedHashMap<>();
         step.put("step", stepNumber);
         step.put("icon", icon);
+        step.put("name", title);   // Mar-12 UI reads step.name.split(...)
         step.put("title", title);
         step.put("description", description);
         step.put("url", url);
