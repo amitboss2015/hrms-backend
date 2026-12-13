@@ -253,37 +253,42 @@ public class AttendanceQueryController {
     }
     
     /**
-     * Dashboard Statistics API - Returns comprehensive insights for the latest attendance month
-     * Optimized for single query with caching support on frontend
+     * Dashboard Statistics API — overview / insights for a selected month.
+     * Mar-12 UI calls {@code /dashboard-stats?month=&year=}; when omitted, uses latest import month.
      */
     @GetMapping("/dashboard-stats")
-    public ResponseEntity<Map<String, Object>> getDashboardStats() {
+    public ResponseEntity<Map<String, Object>> getDashboardStats(
+            @RequestParam(value = "month", required = false) Integer requestedMonth,
+            @RequestParam(value = "year", required = false) Integer requestedYear) {
         String tenantId = TenantContext.getTenantId();
         Long orgId = getOrgIdFromTenant(tenantId);
         
         Map<String, Object> stats = new LinkedHashMap<>();
         
-        // Get latest import batch to determine which month to show
-        Optional<ImportBatch> latestBatch = importBatchRepository.findFirstByOrgIdOrderByYearDescMonthDescUploadedAtDesc(orgId);
-        
-        int month, year;
-        boolean hasAttendanceData = false;
-        String monthName = "";
-        
-        if (latestBatch.isPresent()) {
-            ImportBatch batch = latestBatch.get();
-            month = batch.getMonth();
-            year = batch.getYear();
-            hasAttendanceData = true;
-            monthName = java.time.Month.of(month).name().charAt(0) + 
-                       java.time.Month.of(month).name().substring(1).toLowerCase() + " " + year;
+        int month;
+        int year;
+        if (requestedMonth != null && requestedYear != null
+                && requestedMonth >= 1 && requestedMonth <= 12 && requestedYear >= 2000) {
+            month = requestedMonth;
+            year = requestedYear;
         } else {
-            java.time.YearMonth now = java.time.YearMonth.now();
-            month = now.getMonthValue();
-            year = now.getYear();
-            monthName = now.getMonth().name().charAt(0) + 
-                       now.getMonth().name().substring(1).toLowerCase() + " " + year;
+            // Fall back to latest import batch month
+            Optional<ImportBatch> latestBatch = importBatchRepository
+                    .findFirstByOrgIdOrderByYearDescMonthDescUploadedAtDesc(orgId);
+            if (latestBatch.isPresent()) {
+                month = latestBatch.get().getMonth();
+                year = latestBatch.get().getYear();
+            } else {
+                java.time.YearMonth now = java.time.YearMonth.now();
+                month = now.getMonthValue();
+                year = now.getYear();
+            }
         }
+
+        List<ImportBatch> monthBatches = importBatchRepository.findByOrgIdAndMonthAndYear(orgId, month, year);
+        boolean hasAttendanceData = !monthBatches.isEmpty();
+        String rawMonth = java.time.Month.of(month).name();
+        String monthName = rawMonth.charAt(0) + rawMonth.substring(1).toLowerCase() + " " + year;
         
         stats.put("month", month);
         stats.put("year", year);
