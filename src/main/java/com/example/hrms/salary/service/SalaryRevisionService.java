@@ -180,6 +180,60 @@ public class SalaryRevisionService {
                 .collect(Collectors.toList());
     }
 
+
+    /**
+     * Remove a revision history row. If it is the latest for that employee and
+     * current salary still matches the revision's "new" values, restore previous salary.
+     */
+    @Transactional
+    public Map<String, Object> deleteRevision(Long id, boolean restoreSalary) {
+        String tenantId = requireTenant();
+        SalaryRevision rev = revisionRepo.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("Revision not found"));
+        if (!tenantId.equals(rev.getTenantId())) {
+            throw new IllegalArgumentException("Revision not found");
+        }
+
+        Map<String, Object> result = new HashMap<>();
+        result.put("id", rev.getId());
+        result.put("empCode", rev.getEmpCode());
+        boolean restored = false;
+
+        Optional<SalaryRevision> latest = revisionRepo
+                .findFirstByTenantIdAndEmpCodeOrderByEffectiveFromDescCreatedAtDesc(tenantId, rev.getEmpCode());
+        boolean isLatest = latest.isPresent() && Objects.equals(latest.get().getId(), rev.getId());
+
+        if (restoreSalary && isLatest) {
+            Optional<Employee> empOpt = employeeRepo.findByTenantIdAndEmpCode(tenantId, rev.getEmpCode());
+            if (empOpt.isPresent()) {
+                Employee emp = empOpt.get();
+                BigDecimal curBase = nz(emp.getBaseSalary());
+                BigDecimal curIncr = nz(emp.getIncrement());
+                BigDecimal revNewBase = nz(rev.getNewBaseSalary());
+                BigDecimal revNewIncr = nz(rev.getNewIncrement());
+                // Only restore when current salary still reflects this revision
+                if (curBase.compareTo(revNewBase) == 0 && curIncr.compareTo(revNewIncr) == 0) {
+                    emp.setBaseSalary(nz(rev.getPreviousBaseSalary()));
+                    emp.setIncrement(nz(rev.getPreviousIncrement()));
+                    employeeRepo.save(emp);
+                    restored = true;
+                }
+            }
+        }
+
+        revisionRepo.delete(rev);
+        result.put("success", true);
+        result.put("restoredSalary", restored);
+        result.put("wasLatest", isLatest);
+        result.put("message", restored
+                ? "Revision removed and salary reset to previous values for " + rev.getEmpCode()
+                : (isLatest
+                    ? "Revision removed for " + rev.getEmpCode() + " (salary left unchanged — current values differ)"
+                    : "Older revision removed for " + rev.getEmpCode() + " (salary unchanged)"));
+        log.info("Deleted salary revision id={} emp={} restored={}", id, rev.getEmpCode(), restored);
+        return result;
+    }
+
     // ----------------- internals -----------------
 
     private Optional<SalaryRevisionDTO> applyToEmployee(

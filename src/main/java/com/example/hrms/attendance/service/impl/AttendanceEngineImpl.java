@@ -747,16 +747,16 @@ public class AttendanceEngineImpl implements AttendanceEngine {
                 roundedIn = firstInLocal;
             }
             
-            // Calculate late minutes based on rounded time vs shift start
+            // Late after Grace In only (graceInMins applies to IN time, not OUT)
             LocalTime roundedInTime = roundedIn.toLocalTime();
-            if (roundedInTime.isAfter(shiftStart)) {
+            LocalDateTime inDeadline = LocalDateTime.of(date, shiftStart.plusMinutes(graceIn));
+            if (roundedIn.isAfter(inDeadline)) {
                 isLateIn = true;
-                lateByMins = (int) Duration.between(
-                    LocalDateTime.of(date, shiftStart), 
-                    roundedIn
-                ).toMinutes();
+                lateByMins = (int) Duration.between(inDeadline, roundedIn).toMinutes();
             } else {
-                // Not late if rounded time equals shift start
+                // Within grace-in window — not late
+                isLateIn = false;
+                lateByMins = 0;
                 roundedIn = LocalDateTime.of(date, shiftStart);
             }
             
@@ -789,13 +789,18 @@ public class AttendanceEngineImpl implements AttendanceEngine {
                     roundedOut = lastOutLocal;
                 }
                 
-                // Calculate early minutes based on rounded time vs shift end
-                if (roundedOut.isBefore(expectedEnd)) {
+                // Early OUT after Grace Out only (graceOutMins applies to OUT time, not IN)
+                LocalDateTime outDeadline = expectedEnd.minusMinutes(graceOut);
+                if (roundedOut.isBefore(outDeadline)) {
                     isEarlyOut = true;
-                    earlyByMins = (int) Duration.between(roundedOut, expectedEnd).toMinutes();
+                    earlyByMins = (int) Duration.between(roundedOut, outDeadline).toMinutes();
                 } else {
-                    // Not early if rounded time equals or exceeds shift end
-                    roundedOut = expectedEnd;
+                    // Within grace-out window or later — not early
+                    isEarlyOut = false;
+                    earlyByMins = 0;
+                    if (!roundedOut.isBefore(expectedEnd)) {
+                        roundedOut = expectedEnd;
+                    }
                 }
             }
             

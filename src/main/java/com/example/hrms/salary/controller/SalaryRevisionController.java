@@ -87,4 +87,18 @@ public class SalaryRevisionController {
             @RequestParam(value = "limit", defaultValue = "100") int limit) {
         return ResponseEntity.ok(revisionService.recentRevisions(empCode, limit));
     }
+
+    /** Remove a revision row; restores previous salary when it is the latest matching revision. */
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Map<String, Object>> delete(
+            @PathVariable("id") Long id,
+            @RequestParam(value = "restoreSalary", defaultValue = "true") boolean restoreSalary) {
+        log.info("Delete salary revision id={} restore={} tenant={}", id, restoreSalary, TenantContext.getTenantId());
+        try {
+            return ResponseEntity.ok(revisionService.deleteRevision(id, restoreSalary));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "message", e.getMessage()));
+        }
+    }
+
 }
