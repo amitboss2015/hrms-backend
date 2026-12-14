@@ -5,6 +5,7 @@ import com.example.hrms.attendance.domain.BiometricDevice;
 import com.example.hrms.attendance.domain.BiometricDeviceMapping;
 import com.example.hrms.attendance.repo.AttendanceDayRepository;
 import com.example.hrms.attendance.repo.BiometricDeviceMappingRepository;
+import com.example.hrms.attendance.repo.BiometricDeviceRepository;
 import com.example.hrms.domain.Employee;
 import com.example.hrms.domain.Holiday;
 import com.example.hrms.domain.WeeklyOffConfig;
@@ -62,6 +63,7 @@ public class PayrollService {
     private final LoanService loanService;
     private final SalaryOvertimeConfigService configService;
     private final BiometricDeviceMappingRepository biometricMappingRepo;
+    private final BiometricDeviceRepository biometricDeviceRepo;
 
     // Default deduction rates (fallback if config not set) - these are now org-configurable
     private static final BigDecimal DEFAULT_ESI_RATE = new BigDecimal("0.0075");  // 0.75%
@@ -74,7 +76,8 @@ public class PayrollService {
                           ConfigCacheService configCacheService,
                           LoanService loanService,
                           SalaryOvertimeConfigService configService,
-                          BiometricDeviceMappingRepository biometricMappingRepo) {
+                          BiometricDeviceMappingRepository biometricMappingRepo,
+                          BiometricDeviceRepository biometricDeviceRepo) {
         this.payrollRepo = payrollRepo;
         this.employeeRepo = employeeRepo;
         this.attendanceDayRepo = attendanceDayRepo;
@@ -83,6 +86,7 @@ public class PayrollService {
         this.loanService = loanService;
         this.configService = configService;
         this.biometricMappingRepo = biometricMappingRepo;
+        this.biometricDeviceRepo = biometricDeviceRepo;
     }
 
     /**
@@ -768,64 +772,147 @@ public class PayrollService {
      * Generate payroll for all active employees who have attendance in the month
      * Only employees with at least 1 present day are included
      */
+    @SuppressWarnings("unchecked")
     public List<Payroll> generateMonthlyPayroll(String orgId, int year, int month) {
+        Map<String, Object> result = generateMonthlyPayrollResult(orgId, year, month, null, null);
+        return (List<Payroll>) result.getOrDefault("payrolls", List.of());
+    }
+
+    /**
+     * Generate monthly payroll with optional empCode / device filters (Mar-12 payroll UI).
+     * Skips employees with no attendance or unfixed missing punch.
+     */
+    public Map<String, Object> generateMonthlyPayrollResult(String orgId, int year, int month,
+                                                            List<String> restrictToEmpCodes,
+                                                            String deviceCode) {
         YearMonth ym = YearMonth.of(year, month);
         LocalDate startDate = ym.atDay(1);
         LocalDate endDate = ym.atEndOfMonth();
-        
-        // Use TenantContext for proper tenant isolation
+
         String tenantId = TenantContext.getTenantId();
         if (tenantId == null || tenantId.isEmpty()) {
             tenantId = orgId;
         }
-        
-        // Filter employees by tenant and status
         final String effectiveTenantId = tenantId;
+
         List<Employee> employees = employeeRepo.findAll().stream()
-                .filter(e -> e.getStatus() == com.example.hrms.domain.enums.EmployeeStatus.ACTIVE)
+                .filter(e -> e.getStatus() == EmployeeStatus.ACTIVE)
                 .filter(e -> effectiveTenantId.equals(e.getTenantId()))
                 .toList();
 
-        // Get attendance for this TENANT and month only (efficient query)
-        List<AttendanceDay> allAttendance = attendanceDayRepo.findByTenantIdAndWorkDateBetween(
-                effectiveTenantId, startDate, endDate);
-        
-        // Group attendance by employee and check for present days
+        if (restrictToEmpCodes != null && !restrictToEmpCodes.isEmpty()) {
+            Set<String> codes = new HashSet<>(restrictToEmpCodes);
+            employees = employees.stream().filter(e -> codes.contains(e.getEmpCode())).toList();
+        }
+
+        if (deviceCode != null && !deviceCode.trim().isEmpty()) {
+            Set<String> empCodesInDevice = getEmployeeCodesForDevice(effectiveTenantId, deviceCode.trim());
+            employees = empCodesInDevice.isEmpty()
+                    ? List.of()
+                    : employees.stream().filter(e -> empCodesInDevice.contains(e.getEmpCode())).toList();
+        }
+
+        List<AttendanceDay> allAttendance;
+        if (restrictToEmpCodes != null && !restrictToEmpCodes.isEmpty() && !employees.isEmpty()) {
+            List<Long> empIds = employees.stream().map(Employee::getId).toList();
+            allAttendance = attendanceDayRepo.findByTenantIdAndEmployeeIdInAndWorkDateBetween(
+                    effectiveTenantId, empIds, startDate, endDate);
+        } else {
+            allAttendance = attendanceDayRepo.findByTenantIdAndWorkDateBetween(
+                    effectiveTenantId, startDate, endDate);
+        }
+
         Map<Long, Integer> employeePresentDays = new HashMap<>();
         for (AttendanceDay ad : allAttendance) {
             String status = ad.getStatus() != null ? ad.getStatus().toUpperCase() : "";
-            // Count present, half day, OT_DAY as having attendance
-            if ("PRESENT".equals(status) || "HALF_DAY".equals(status) || "PARTIAL".equals(status) || "OT_DAY".equals(status)) {
+            if ("PRESENT".equals(status) || "OT_DAY".equals(status)) {
                 employeePresentDays.merge(ad.getEmployeeId(), 1, Integer::sum);
             }
         }
 
+        Set<Long> employeeIdsWithUnfixedMissingPunch = getEmployeeIdsWithUnfixedMissingPunch(allAttendance);
         List<Payroll> payrolls = new ArrayList<>();
-        List<String> skippedEmployees = new ArrayList<>();
-        
-        for (Employee emp : employees) {
-            // Only generate payroll if employee has at least 1 present day
-            Integer presentCount = employeePresentDays.get(emp.getId());
+        List<Map<String, String>> skippedNoAttendance = new ArrayList<>();
+        List<Map<String, String>> skippedMissingPunch = new ArrayList<>();
+
+        for (Employee employee : employees) {
+            Integer presentCount = employeePresentDays.get(employee.getId());
             if (presentCount == null || presentCount == 0) {
-                skippedEmployees.add(emp.getEmpCode() + " (" + getEmployeeName(emp) + ")");
-                continue; // Skip employees with no attendance
+                skippedNoAttendance.add(Map.of(
+                        "empCode", employee.getEmpCode(),
+                        "empName", getEmployeeName(employee)));
+                continue;
             }
-            
+            if (employeeIdsWithUnfixedMissingPunch.contains(employee.getId())) {
+                skippedMissingPunch.add(Map.of(
+                        "empCode", employee.getEmpCode(),
+                        "empName", getEmployeeName(employee)));
+                continue;
+            }
             try {
-                Payroll p = generatePayroll(orgId, emp.getEmpCode(), year, month);
-                payrolls.add(p);
+                payrolls.add(generatePayroll(orgId, employee.getEmpCode(), year, month));
             } catch (Exception e) {
-                System.err.println("Failed to generate payroll for " + emp.getEmpCode() + ": " + e.getMessage());
+                log.warn("Failed to generate payroll for {}: {}", employee.getEmpCode(), e.getMessage());
             }
         }
-        
-        // Log skipped employees for reference
-        if (!skippedEmployees.isEmpty()) {
-            System.out.println("Skipped " + skippedEmployees.size() + " employees with no attendance for " + 
-                    ym.getMonth() + " " + year + ": " + skippedEmployees);
+
+        if (!skippedNoAttendance.isEmpty()) {
+            log.info("Skipped {} employees with no attendance for {} {}",
+                    skippedNoAttendance.size(), ym.getMonth(), year);
         }
-        
-        return payrolls;
+        if (!skippedMissingPunch.isEmpty()) {
+            log.info("Skipped {} employees with unfixed missing punch for {} {}",
+                    skippedMissingPunch.size(), ym.getMonth(), year);
+        }
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("payrolls", payrolls);
+        result.put("skippedNoAttendance", skippedNoAttendance);
+        result.put("skippedMissingPunch", skippedMissingPunch);
+        result.put("generatedCount", payrolls.size());
+        return result;
+    }
+
+    private Set<String> getEmployeeCodesForDevice(String tenantId, String deviceCode) {
+        Set<String> codes = new HashSet<>();
+        var devOpt = biometricDeviceRepo.findByTenantIdAndDeviceCode(tenantId, deviceCode);
+        if (devOpt.isEmpty()) {
+            return codes;
+        }
+        Long deviceId = devOpt.get().getId();
+        codes.addAll(employeeRepo.findByBiometricDeviceId(deviceId).stream()
+                .map(Employee::getEmpCode)
+                .filter(Objects::nonNull)
+                .toList());
+        for (BiometricDeviceMapping m : biometricMappingRepo
+                .findByTenantIdAndDeviceIdOrderByDeviceEmpCodeAsc(tenantId, deviceId)) {
+            if (m.getEmployee() != null && m.getEmployee().getEmpCode() != null) {
+                codes.add(m.getEmployee().getEmpCode());
+            }
+        }
+        return codes;
+    }
+
+    private Set<Long> getEmployeeIdsWithUnfixedMissingPunch(List<AttendanceDay> allDays) {
+        Set<Long> empIds = new HashSet<>();
+        for (AttendanceDay d : allDays) {
+            boolean hasManualIn = d.getManualIn() != null;
+            boolean hasManualOut = d.getManualOut() != null;
+            boolean hasFirstIn = d.getFirstIn() != null;
+            boolean hasLastOut = d.getLastOut() != null;
+            boolean hasEffectiveIn = hasManualIn || hasFirstIn;
+            boolean hasEffectiveOut = hasManualOut || hasLastOut;
+            if (hasEffectiveIn && hasEffectiveOut) {
+                continue;
+            }
+            if (!Boolean.TRUE.equals(d.getMissingPunch())
+                    && !Boolean.TRUE.equals(d.getNeedsReview())
+                    && (d.getPunchCount() == null || d.getPunchCount() % 2 == 0)) {
+                continue;
+            }
+            empIds.add(d.getEmployeeId());
+        }
+        return empIds;
     }
 
     /**

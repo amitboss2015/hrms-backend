@@ -4,6 +4,7 @@ import com.example.hrms.payroll.domain.Payroll;
 import com.example.hrms.payroll.domain.enums.PaymentMode;
 import com.example.hrms.payroll.service.PayrollExcelService;
 import com.example.hrms.payroll.service.PayrollService;
+import com.example.hrms.payroll.service.PayslipService;
 import com.example.hrms.tenant.TenantContext;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
@@ -11,6 +12,8 @@ import org.springframework.web.bind.annotation.*;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,10 +25,14 @@ public class PayrollController {
 
     private final PayrollService payrollService;
     private final PayrollExcelService payrollExcelService;
+    private final PayslipService payslipService;
 
-    public PayrollController(PayrollService payrollService, PayrollExcelService payrollExcelService) {
+    public PayrollController(PayrollService payrollService,
+                             PayrollExcelService payrollExcelService,
+                             PayslipService payslipService) {
         this.payrollService = payrollService;
         this.payrollExcelService = payrollExcelService;
+        this.payslipService = payslipService;
     }
 
     /**
@@ -54,30 +61,87 @@ public class PayrollController {
     // ============ GENERATION ============
 
     /**
-     * Generate payroll for all employees for a month
+     * Generate payroll for all employees for a month (optional device filter).
      */
     @PostMapping(value = "/generate", produces = "application/json")
     public ResponseEntity<?> generatePayroll(
             @RequestParam(required = false) String orgId,
             @RequestParam Integer year,
-            @RequestParam Integer month) {
-        
-        log.info("🎯🎯🎯 ENTERING generatePayroll endpoint! orgId={}, year={}, month={}", orgId, year, month);
-        
-        // Use TenantContext if orgId not provided
+            @RequestParam Integer month,
+            @RequestParam(required = false) String deviceCode) {
+
+        ResponseEntity<?> validation = validateMonthYear(year, month);
+        if (validation != null) {
+            return validation;
+        }
+
+        log.info("🎯 Generating payroll orgId={}, year={}, month={}, deviceCode={}",
+                orgId, year, month, deviceCode);
+
         if (orgId == null || orgId.isEmpty()) {
             orgId = TenantContext.getTenantId();
-            log.info("📍 Using TenantContext orgId: {}", orgId);
         }
-        log.info("🎯 Generating payroll for orgId={}, year={}, month={}", orgId, year, month);
-        
-        // First check if attendance is available
+
         Map<String, Object> attendanceCheck = payrollService.checkAttendanceAvailability(orgId, year, month);
         if (!(Boolean) attendanceCheck.get("available")) {
             return ResponseEntity.badRequest().body(attendanceCheck);
         }
-        
-        return ResponseEntity.ok(payrollService.generateMonthlyPayroll(orgId, year, month));
+
+        Map<String, Object> genResult = payrollService.generateMonthlyPayrollResult(
+                orgId, year, month, null, deviceCode);
+        @SuppressWarnings("unchecked")
+        List<Payroll> payrolls = (List<Payroll>) genResult.getOrDefault("payrolls", List.of());
+        int generatedCount = payrolls.size();
+
+        Map<String, Object> result = new HashMap<>(genResult);
+        result.put("success", true);
+        result.put("count", generatedCount);
+        result.put("message", buildGenerateMessage(generatedCount, genResult));
+        return ResponseEntity.ok(result);
+    }
+
+    /**
+     * Generate payroll for a selected set of employees (Mar-12 payroll UI).
+     */
+    @PostMapping(value = "/generate/batch", produces = "application/json")
+    public ResponseEntity<?> generatePayrollBatch(
+            @RequestParam(required = false) String orgId,
+            @RequestBody Map<String, Object> body) {
+        String resolvedOrgId = resolveOrgId(orgId);
+        Object yearObj = body != null ? body.get("year") : null;
+        Object monthObj = body != null ? body.get("month") : null;
+        if (yearObj == null || monthObj == null) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "success", false, "message", "year and month are required"));
+        }
+        int year = ((Number) yearObj).intValue();
+        int month = ((Number) monthObj).intValue();
+        ResponseEntity<?> validation = validateMonthYear(year, month);
+        if (validation != null) {
+            return validation;
+        }
+
+        List<String> empCodes = new ArrayList<>();
+        Object empCodesRaw = body.get("empCodes");
+        if (empCodesRaw instanceof List<?> list) {
+            for (Object o : list) {
+                empCodes.add(o != null ? o.toString().trim() : "");
+            }
+            empCodes = empCodes.stream().filter(s -> !s.isEmpty()).distinct().toList();
+        }
+        if (empCodes.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "success", false, "message", "empCodes is required and must be non-empty"));
+        }
+
+        Map<String, Object> genResult = payrollService.generateMonthlyPayrollResult(
+                resolvedOrgId, year, month, empCodes, null);
+        Map<String, Object> result = new HashMap<>(genResult);
+        result.put("success", true);
+        result.put("count", genResult.get("generatedCount"));
+        result.put("message", buildGenerateMessage(
+                ((Number) genResult.getOrDefault("generatedCount", 0)).intValue(), genResult));
+        return ResponseEntity.ok(result);
     }
 
     /**
@@ -184,20 +248,95 @@ public class PayrollController {
     }
 
     /**
-     * Minimal bank-transfer PDF placeholder (full PayslipService PDF lives on Mar-12 build).
-     * Returns 200 with empty device sheet so the UI does not treat missing PDF as auth failure.
+     * Bank transfer PDF for selected payroll rows (Mar-12 payroll UI).
      */
     @PostMapping("/bank-transfer-pdf")
     public ResponseEntity<byte[]> generateBankTransferPdf(@RequestBody Map<String, Object> body) {
-        String html = "<html><body><h2>Employee Bank Details Format</h2>"
-                + "<p>Use the on-screen bank transfer list to review and export details.</p>"
-                + "</body></html>";
-        // Simple text as PDF-like download; FE saves blob. Prefer real PDF later.
-        byte[] bytes = html.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        return ResponseEntity.ok()
-                .header("Content-Type", "application/pdf")
-                .header("Content-Disposition", "attachment; filename=Employee_Bank_Details_Format.pdf")
-                .body(bytes);
+        String tenantId = TenantContext.getTenantId();
+        if (tenantId == null || tenantId.isEmpty()) {
+            return ResponseEntity.status(403).body("Tenant context not set".getBytes(StandardCharsets.UTF_8));
+        }
+        List<Long> payrollIds = parseLongIds(body != null ? body.get("payrollIds") : null);
+        if (payrollIds.isEmpty()) {
+            return ResponseEntity.badRequest().body("No payroll IDs provided".getBytes(StandardCharsets.UTF_8));
+        }
+        String amountType = body != null && body.get("amountType") != null
+                ? String.valueOf(body.get("amountType")).toUpperCase() : "NET";
+        if (!"GROSS".equals(amountType)) {
+            amountType = "NET";
+        }
+        List<String> banksOnSeparatePages = new ArrayList<>();
+        Object banksObj = body != null ? body.get("banksOnSeparatePages") : null;
+        if (banksObj instanceof List<?> list) {
+            for (Object o : list) {
+                if (o != null) banksOnSeparatePages.add(String.valueOf(o).trim());
+            }
+        }
+        try {
+            byte[] pdfBytes = payslipService.generateBankTransferPdf(
+                    payrollIds, tenantId, amountType, banksOnSeparatePages);
+            return ResponseEntity.ok()
+                    .header("Content-Type", "application/pdf")
+                    .header("Content-Disposition", "attachment; filename=Employee_Bank_Details_Format.pdf")
+                    .body(pdfBytes);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(e.getMessage().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            log.error("Failed to generate bank transfer PDF", e);
+            return ResponseEntity.status(500)
+                    .body(("Failed to generate PDF: " + e.getMessage()).getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    /**
+     * Single payslip PDF.
+     */
+    @GetMapping("/{id}/payslip")
+    public ResponseEntity<byte[]> generatePayslip(@PathVariable Long id) {
+        String tenantId = TenantContext.getTenantId();
+        if (tenantId == null || tenantId.isEmpty()) {
+            return ResponseEntity.status(403).body("Tenant context not set".getBytes(StandardCharsets.UTF_8));
+        }
+        try {
+            byte[] pdfBytes = payslipService.generatePayslip(id, tenantId);
+            return ResponseEntity.ok()
+                    .header("Content-Type", "application/pdf")
+                    .header("Content-Disposition", "attachment; filename=payslip.pdf")
+                    .body(pdfBytes);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.status(403).body(e.getMessage().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            log.error("Failed to generate payslip for payroll ID: {}", id, e);
+            return ResponseEntity.status(500)
+                    .body(("Failed to generate payslip: " + e.getMessage()).getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    /**
+     * Combined payslip PDF for selected payroll IDs (Mar-12 payroll UI).
+     */
+    @PostMapping("/payslips/bulk")
+    public ResponseEntity<byte[]> generateBulkPayslips(@RequestBody List<Long> payrollIds) {
+        String tenantId = TenantContext.getTenantId();
+        if (tenantId == null || tenantId.isEmpty()) {
+            return ResponseEntity.status(403).body("Tenant context not set".getBytes(StandardCharsets.UTF_8));
+        }
+        if (payrollIds == null || payrollIds.isEmpty()) {
+            return ResponseEntity.badRequest().body("No payroll IDs provided".getBytes(StandardCharsets.UTF_8));
+        }
+        try {
+            byte[] pdfBytes = payslipService.generateCombinedPayslips(payrollIds, tenantId);
+            return ResponseEntity.ok()
+                    .header("Content-Type", "application/pdf")
+                    .header("Content-Disposition", "inline; filename=combined_payslips.pdf")
+                    .body(pdfBytes);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.status(400).body(e.getMessage().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            log.error("Failed to generate bulk payslips", e);
+            return ResponseEntity.status(500)
+                    .body(("Failed to generate bulk payslips: " + e.getMessage()).getBytes(StandardCharsets.UTF_8));
+        }
     }
 
     /**
@@ -542,6 +681,50 @@ public class PayrollController {
             response.put("error", e.getMessage());
             return ResponseEntity.badRequest().body(response);
         }
+    }
+
+    // ============ HELPERS ============
+
+    private ResponseEntity<?> validateMonthYear(Integer year, Integer month) {
+        if (year == null || month == null || month < 1 || month > 12 || year < 2000 || year > 2100) {
+            Map<String, Object> err = new HashMap<>();
+            err.put("success", false);
+            err.put("error", "Valid month (1-12) and year (2000-2100) are required. Payroll runs only for the selected month and year.");
+            return ResponseEntity.badRequest().body(err);
+        }
+        return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private String buildGenerateMessage(int generatedCount, Map<String, Object> genResult) {
+        List<?> skippedNoAtt = (List<?>) genResult.get("skippedNoAttendance");
+        List<?> skippedMissing = (List<?>) genResult.get("skippedMissingPunch");
+        int noAtt = skippedNoAtt != null ? skippedNoAtt.size() : 0;
+        int missing = skippedMissing != null ? skippedMissing.size() : 0;
+        StringBuilder msg = new StringBuilder();
+        msg.append("Payroll generated for ").append(generatedCount).append(" employee(s).");
+        if (missing > 0) {
+            msg.append(" ").append(missing).append(" skipped (fix missing punch first).");
+        }
+        if (noAtt > 0) {
+            msg.append(" ").append(noAtt).append(" skipped (no attendance).");
+        }
+        return msg.toString();
+    }
+
+    private List<Long> parseLongIds(Object idsObj) {
+        List<Long> ids = new ArrayList<>();
+        if (!(idsObj instanceof List<?> list)) {
+            return ids;
+        }
+        for (Object o : list) {
+            if (o instanceof Number n) {
+                ids.add(n.longValue());
+            } else if (o != null) {
+                ids.add(Long.parseLong(o.toString()));
+            }
+        }
+        return ids;
     }
 
     // ============ DTO ============

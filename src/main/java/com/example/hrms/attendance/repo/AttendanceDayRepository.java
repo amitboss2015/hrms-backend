@@ -32,6 +32,12 @@ public interface AttendanceDayRepository extends JpaRepository<AttendanceDay, Lo
      * Find attendance days by tenant and date range
      */
     List<AttendanceDay> findByTenantIdAndWorkDateBetween(String tenantId, LocalDate from, LocalDate to);
+
+    /**
+     * Find attendance days for a set of employees within a date range (batch generate).
+     */
+    List<AttendanceDay> findByTenantIdAndEmployeeIdInAndWorkDateBetween(
+            String tenantId, List<Long> employeeIds, LocalDate from, LocalDate to);
     
     /**
      * Find attendance days by tenant, employee and date range
