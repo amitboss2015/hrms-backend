@@ -172,6 +172,18 @@ public class PayrollController {
     }
 
     /**
+     * Employees with attendance but no payroll yet for the month (Mar-12 payroll UI).
+     */
+    @GetMapping("/pending-employees")
+    public ResponseEntity<List<Map<String, Object>>> getPendingPayrollEmployees(
+            @RequestParam(required = false) String orgId,
+            @RequestParam Integer year,
+            @RequestParam Integer month) {
+        return ResponseEntity.ok(
+                payrollService.getPendingPayrollEmployees(resolveOrgId(orgId), year, month));
+    }
+
+    /**
      * Minimal bank-transfer PDF placeholder (full PayslipService PDF lives on Mar-12 build).
      * Returns 200 with empty device sheet so the UI does not treat missing PDF as auth failure.
      */

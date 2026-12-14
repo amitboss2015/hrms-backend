@@ -8,6 +8,7 @@ import com.example.hrms.attendance.repo.BiometricDeviceMappingRepository;
 import com.example.hrms.domain.Employee;
 import com.example.hrms.domain.Holiday;
 import com.example.hrms.domain.WeeklyOffConfig;
+import com.example.hrms.domain.enums.EmployeeStatus;
 import com.example.hrms.leave.domain.EmployeeLeave;
 import com.example.hrms.leave.domain.enums.LeaveStatus;
 import com.example.hrms.leave.repo.EmployeeLeaveRepository;
@@ -918,6 +919,54 @@ public class PayrollService {
         result.put("month", month);
         result.put("devices", devices);
         return result;
+    }
+
+    /**
+     * Active employees who have PRESENT/OT attendance in the month but no payroll row yet.
+     * Used by Mar-12 payroll UI (/api/payroll/pending-employees).
+     */
+    public List<Map<String, Object>> getPendingPayrollEmployees(String orgId, int year, int month) {
+        YearMonth ym = YearMonth.of(year, month);
+        LocalDate start = ym.atDay(1);
+        LocalDate end = ym.atEndOfMonth();
+        String tenantId = TenantContext.getTenantId();
+        if (tenantId == null || tenantId.isEmpty()) {
+            tenantId = orgId;
+        }
+
+        List<Employee> active = employeeRepo.findByTenantIdAndStatus(tenantId, EmployeeStatus.ACTIVE);
+        List<AttendanceDay> days = attendanceDayRepo.findByTenantIdAndWorkDateBetween(tenantId, start, end);
+
+        Map<Long, Integer> presentDays = new HashMap<>();
+        for (AttendanceDay d : days) {
+            String st = d.getStatus() != null ? d.getStatus().toUpperCase() : "";
+            if ("PRESENT".equals(st) || "OT_DAY".equals(st)) {
+                presentDays.merge(d.getEmployeeId(), 1, Integer::sum);
+            }
+        }
+
+        Set<String> withPayroll = new HashSet<>();
+        for (Payroll p : payrollRepo.findByOrgIdAndYearAndMonthOrderByEmpIdAsc(tenantId, year, month)) {
+            if (p.getEmpId() != null) {
+                withPayroll.add(p.getEmpId());
+            }
+        }
+
+        List<Map<String, Object>> pending = new ArrayList<>();
+        for (Employee emp : active) {
+            if (withPayroll.contains(emp.getEmpCode())) {
+                continue;
+            }
+            Integer cnt = presentDays.get(emp.getId());
+            if (cnt == null || cnt == 0) {
+                continue;
+            }
+            pending.add(Map.of(
+                    "empCode", emp.getEmpCode(),
+                    "empName", getEmployeeName(emp)
+            ));
+        }
+        return pending;
     }
 
     /**

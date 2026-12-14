@@ -129,8 +129,11 @@ public class SecurityConfig {
                 // Shifts - all authenticated users  
                 .requestMatchers("/api/shifts/**").authenticated()
                 
-                // Leaves - all authenticated users
-                .requestMatchers("/api/leaves/**").authenticated()
+                // Leaves - Mar-12 UI uses /api/leave/** (singular); keep plural for compatibility
+                .requestMatchers("/api/leave/**", "/api/leaves/**").authenticated()
+
+                // Devices (payroll device picker)
+                .requestMatchers("/api/devices/**").authenticated()
                 
                 // Loans - ADMIN, HR_MANAGER, ACCOUNTANT
                 .requestMatchers("/api/loans/**").hasAnyRole("SUPER_ADMIN", "ADMIN", "HR_MANAGER", "ACCOUNTANT")
