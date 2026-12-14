@@ -158,6 +158,37 @@ public class PayrollController {
     }
 
     /**
+     * Bank transfer list grouped by device (Mar-12 payroll UI).
+     * Must be declared before /{id} so "bank-transfer-list" is not parsed as an id.
+     */
+    @GetMapping("/bank-transfer-list")
+    public ResponseEntity<Map<String, Object>> getBankTransferList(
+            @RequestParam(required = false) String orgId,
+            @RequestParam Integer year,
+            @RequestParam Integer month,
+            @RequestParam(required = false) String deviceCode) {
+        return ResponseEntity.ok(
+                payrollService.getBankTransferList(resolveOrgId(orgId), year, month, deviceCode));
+    }
+
+    /**
+     * Minimal bank-transfer PDF placeholder (full PayslipService PDF lives on Mar-12 build).
+     * Returns 200 with empty device sheet so the UI does not treat missing PDF as auth failure.
+     */
+    @PostMapping("/bank-transfer-pdf")
+    public ResponseEntity<byte[]> generateBankTransferPdf(@RequestBody Map<String, Object> body) {
+        String html = "<html><body><h2>Employee Bank Details Format</h2>"
+                + "<p>Use the on-screen bank transfer list to review and export details.</p>"
+                + "</body></html>";
+        // Simple text as PDF-like download; FE saves blob. Prefer real PDF later.
+        byte[] bytes = html.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        return ResponseEntity.ok()
+                .header("Content-Type", "application/pdf")
+                .header("Content-Disposition", "attachment; filename=Employee_Bank_Details_Format.pdf")
+                .body(bytes);
+    }
+
+    /**
      * Get payroll by ID
      */
     @GetMapping("/{id}")

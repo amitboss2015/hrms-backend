@@ -1,7 +1,10 @@
 package com.example.hrms.payroll.service;
 
 import com.example.hrms.attendance.domain.AttendanceDay;
+import com.example.hrms.attendance.domain.BiometricDevice;
+import com.example.hrms.attendance.domain.BiometricDeviceMapping;
 import com.example.hrms.attendance.repo.AttendanceDayRepository;
+import com.example.hrms.attendance.repo.BiometricDeviceMappingRepository;
 import com.example.hrms.domain.Employee;
 import com.example.hrms.domain.Holiday;
 import com.example.hrms.domain.WeeklyOffConfig;
@@ -57,6 +60,7 @@ public class PayrollService {
     private final ConfigCacheService configCacheService;
     private final LoanService loanService;
     private final SalaryOvertimeConfigService configService;
+    private final BiometricDeviceMappingRepository biometricMappingRepo;
 
     // Default deduction rates (fallback if config not set) - these are now org-configurable
     private static final BigDecimal DEFAULT_ESI_RATE = new BigDecimal("0.0075");  // 0.75%
@@ -68,7 +72,8 @@ public class PayrollService {
                           EmployeeLeaveRepository leaveRepo,
                           ConfigCacheService configCacheService,
                           LoanService loanService,
-                          SalaryOvertimeConfigService configService) {
+                          SalaryOvertimeConfigService configService,
+                          BiometricDeviceMappingRepository biometricMappingRepo) {
         this.payrollRepo = payrollRepo;
         this.employeeRepo = employeeRepo;
         this.attendanceDayRepo = attendanceDayRepo;
@@ -76,6 +81,7 @@ public class PayrollService {
         this.configCacheService = configCacheService;
         this.loanService = loanService;
         this.configService = configService;
+        this.biometricMappingRepo = biometricMappingRepo;
     }
 
     /**
@@ -826,6 +832,92 @@ public class PayrollService {
      */
     public List<Payroll> getMonthlyPayroll(String orgId, int year, int month) {
         return payrollRepo.findByOrgIdAndYearAndMonthOrderByEmpIdAsc(orgId, year, month);
+    }
+
+    /**
+     * Bank-transfer sheet data grouped by biometric device (Mar-12 payroll UI).
+     * Optional {@code deviceCode} filters to a single device.
+     */
+    public Map<String, Object> getBankTransferList(String orgId, int year, int month, String deviceCode) {
+        String tenantId = TenantContext.getTenantId() != null ? TenantContext.getTenantId() : orgId;
+        List<Payroll> payrolls = payrollRepo.findByOrgIdAndYearAndMonthOrderByEmpIdAsc(tenantId, year, month);
+
+        Map<String, List<Map<String, Object>>> byDevice = new LinkedHashMap<>();
+        Map<String, String> deviceNames = new LinkedHashMap<>();
+
+        for (Payroll p : payrolls) {
+            Employee emp = (tenantId != null
+                    ? employeeRepo.findByTenantIdAndEmpCode(tenantId, p.getEmpId())
+                    : employeeRepo.findByEmpCode(p.getEmpId()))
+                    .orElse(null);
+
+            String empName = p.getEmpName() != null ? p.getEmpName()
+                    : (emp != null ? getEmployeeName(emp) : p.getEmpId());
+            String accountNumber = emp != null && emp.getBankAccount() != null ? emp.getBankAccount() : "";
+            String ifsc = emp != null && emp.getIfsc() != null ? emp.getIfsc() : "";
+            String bankName = emp != null && emp.getBankName() != null ? emp.getBankName() : "";
+            String branch = "";
+            if (emp != null) {
+                if (emp.getBranchName() != null) branch = emp.getBranchName();
+                else if (emp.getBankName() != null) branch = emp.getBankName();
+            }
+            BigDecimal net = p.getNetSalary() != null ? p.getNetSalary() : BigDecimal.ZERO;
+            BigDecimal gross = p.getGrossSalary() != null ? p.getGrossSalary() : BigDecimal.ZERO;
+
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", p.getId());
+            row.put("empId", p.getEmpId());
+            row.put("empName", empName);
+            row.put("empCode", p.getEmpId());
+            row.put("accountNumber", accountNumber);
+            row.put("ifsc", ifsc);
+            row.put("bankName", bankName);
+            row.put("branch", branch != null ? branch : "");
+            row.put("netAmount", net);
+            row.put("grossAmount", gross);
+            row.put("amount", net);
+
+            String code = "Unassigned";
+            String name = "Unassigned";
+            if (emp != null) {
+                List<BiometricDeviceMapping> mappings =
+                        biometricMappingRepo.findByEmployeeIdOrderByDeviceEmpCodeAsc(emp.getId());
+                if (!mappings.isEmpty() && mappings.get(0).getDevice() != null) {
+                    BiometricDevice device = mappings.get(0).getDevice();
+                    code = device.getDeviceCode() != null ? device.getDeviceCode()
+                            : ("Device_" + device.getId());
+                    name = device.getDeviceName() != null ? device.getDeviceName() : code;
+                    deviceNames.put(code, name);
+                }
+            }
+            deviceNames.putIfAbsent(code, name);
+            byDevice.computeIfAbsent(code, k -> new ArrayList<>()).add(row);
+        }
+
+        List<Map<String, Object>> devices = new ArrayList<>();
+        for (Map.Entry<String, List<Map<String, Object>>> e : byDevice.entrySet()) {
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("deviceCode", e.getKey());
+            d.put("deviceName", deviceNames.getOrDefault(e.getKey(), e.getKey()));
+            d.put("employees", e.getValue());
+            devices.add(d);
+        }
+        devices.sort(Comparator.comparing(
+                d -> (String) d.get("deviceCode"),
+                Comparator.nullsLast(String::compareToIgnoreCase)));
+
+        if (deviceCode != null && !deviceCode.trim().isEmpty()) {
+            String want = deviceCode.trim();
+            devices = devices.stream()
+                    .filter(d -> want.equalsIgnoreCase(String.valueOf(d.get("deviceCode")).trim()))
+                    .toList();
+        }
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("year", year);
+        result.put("month", month);
+        result.put("devices", devices);
+        return result;
     }
 
     /**
